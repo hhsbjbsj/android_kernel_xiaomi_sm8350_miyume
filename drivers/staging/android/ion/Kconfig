@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: GPL-2.0
+menuconfig ION
+	bool "Ion Memory Manager"
+	depends on HAS_DMA && MMU
+	select GENERIC_ALLOCATOR
+	select DMA_SHARED_BUFFER
+	help
+	  Choose this option to enable the ION Memory Manager,
+	  used by Android to efficiently allocate buffers
+	  from userspace that can be shared between drivers.
+	  If you're not using Android its probably safe to
+	  say N here.
+
+source "drivers/staging/android/ion/heaps/Kconfig"
+
+config XIAOMI_DMA_EXTENT_POOL
+	bool "Xiaomi native DMA extent reserve"
+	depends on ION_MSM_HEAPS=y && DMABUF_HEAPS_MSM_ION && SYSFS && ARM64_4K_PAGES
+	default n
+	help
+	  Reserve bounded zeroed normal ION/DMA extents, reclaimable by the
+	  native shrinker. Do not use for secure heaps.
+
+config XIAOMI_DMABUF_HUGETLB
+	bool "Xiaomi native large DMA extent allocation"
+	depends on ION_MSM_HEAPS=y && DMABUF_HEAPS_MSM_ION && SYSFS && ARM64_4K_PAGES
+	default n
+	help
+	  Prefer normal 2 MiB compound allocations for nonsecure system
+	  buffers, preserving the existing 64 KiB scatterlist segment limit.
+	  This is not the hugetlbfs allocator.
