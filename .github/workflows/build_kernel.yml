@@ -1,0 +1,154 @@
+name: Build SM8350 Clean Linux 6.12 Kernel
+
+on:
+  push:
+    branches:
+      - "6.12"
+  pull_request:
+    branches:
+      - "6.12"
+  workflow_dispatch:
+    inputs:
+      device:
+        description: "Target Xiaomi SM8350 device"
+        required: true
+        default: "all"
+        type: choice
+        options:
+          - all
+          - venus
+          - star
+          - haydn
+
+jobs:
+  select-matrix:
+    name: Select Target Devices
+    runs-on: ubuntu-24.04
+    outputs:
+      devices: ${{ steps.set-matrix.outputs.devices }}
+    steps:
+      - id: set-matrix
+        run: |
+          CHOICE="${{ inputs.device || 'all' }}"
+          if [ "$CHOICE" = "all" ]; then
+            echo 'devices=["venus","star","haydn"]' >> "$GITHUB_OUTPUT"
+          else
+            echo "devices=[\"${CHOICE}\"]" >> "$GITHUB_OUTPUT"
+          fi
+
+  build:
+    name: Build 6.12 (${{ matrix.device }})
+    needs: select-matrix
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        device: ${{ fromJson(needs.select-matrix.outputs.devices) }}
+    steps:
+      - name: Checkout Kernel Source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install Build Dependencies & LLVM 19
+        run: |
+          set -e
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            build-essential bc bison flex libssl-dev libelf-dev python3 \
+            zip curl wget gnupg ca-certificates git ccache cpio rsync zstd lz4 kmod
+          wget -qO- https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /usr/share/keyrings/llvm-archive-keyring.asc >/dev/null
+          echo "deb [signed-by=/usr/share/keyrings/llvm-archive-keyring.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-19 main" | sudo tee /etc/apt/sources.list.d/llvm-19.list
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends clang-19 lld-19 llvm-19
+          for t in clang clang++ ld.lld llvm-ar llvm-nm llvm-objcopy llvm-objdump llvm-readelf llvm-strip llvm-as; do
+            if [ -x "/usr/bin/${t}-19" ]; then
+              sudo ln -sf "/usr/bin/${t}-19" "/usr/local/bin/${t}"
+            fi
+          done
+          clang --version | head -n 2
+          ld.lld --version | head -n 1
+
+      - name: Setup ccache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-sm8350-612-nobtf-${{ matrix.device }}-${{ github.sha }}
+          restore-keys: |
+            ccache-sm8350-612-nobtf-${{ matrix.device }}-
+            ccache-sm8350-612-nobtf-venus-
+            ccache-sm8350-612-nobtf-
+
+      - name: Configure ccache Wrappers
+        run: |
+          mkdir -p ~/.cache/ccache ~/.ccache_bin
+          ccache --set-config=max_size=5G
+          ccache --set-config=compression=true
+          ccache --set-config=compiler_check=content
+          ccache --set-config=sloppiness=time_macros,include_file_mtime,include_file_ctime,file_macro,random_seed
+          printf '#!/bin/bash\nexec ccache /usr/bin/clang-19 "$@"\n' > ~/.ccache_bin/clang
+          printf '#!/bin/bash\nexec ccache /usr/bin/clang++-19 "$@"\n' > ~/.ccache_bin/clang++
+          chmod +x ~/.ccache_bin/*
+          echo "$HOME/.ccache_bin" >> "$GITHUB_PATH"
+          {
+            echo "KBUILD_BUILD_TIMESTAMP=Mon Jan 1 00:00:00 UTC 2026"
+            echo "KBUILD_BUILD_USER=miyume"
+            echo "KBUILD_BUILD_HOST=github"
+            echo "KBUILD_BUILD_VERSION=1"
+          } >> "$GITHUB_ENV"
+
+      - name: Build ${{ matrix.device }}_defconfig (Image.gz + modules)
+        run: |
+          set -e
+          DEV="${{ matrix.device }}"
+          head -n 5 Makefile
+          make ARCH=arm64 LLVM=1 LLVM_IAS=1 O="out_${DEV}" "${DEV}_defconfig"
+          make -j"$(nproc)" ARCH=arm64 LLVM=1 LLVM_IAS=1 O="out_${DEV}" Image.gz modules
+          ls -lh "out_${DEV}/arch/arm64/boot/Image" "out_${DEV}/arch/arm64/boot/Image.gz"
+          ccache -s
+
+      - name: Package AnyKernel3 Flashable Zip
+        run: |
+          set -e
+          DEV="${{ matrix.device }}"
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
+          rm -rf AnyKernel3/anykernel.sh AnyKernel3/README.md AnyKernel3/.git*
+          cat << EOF > AnyKernel3/anykernel.sh
+          ### AnyKernel3 Ramdisk Mod Script
+          properties() { '
+          kernel.string=MiYume Clean 6.12 Kernel for Xiaomi SM8350 (${DEV})
+          do.devicecheck=1
+          do.modules=0
+          do.systemless=1
+          do.cleanup=1
+          do.cleanuponabort=0
+          device.name1=${DEV}
+          device.name2=$([ "$DEV" = "star" ] && echo "mars" || echo "")
+          device.name3=
+          device.name4=
+          device.name5=
+          supported.versions=
+          supported.patchlevels=
+          supported.vendorpatchlevels=
+          '; }
+          BLOCK=boot;
+          IS_SLOT_DEVICE=auto;
+          RAMDISK_COMPRESSION=auto;
+          PATCH_VBMETA_FLAG=auto;
+          . tools/ak3-core.sh;
+          split_boot;
+          flash_boot;
+          EOF
+          cp "out_${DEV}/arch/arm64/boot/Image.gz" AnyKernel3/Image.gz
+          (cd AnyKernel3 && zip -r9 "../AnyKernel3-MiYume-6.12-${DEV}-${{ github.run_number }}.zip" * -x .git README.md '*placeholder')
+          ls -lh "AnyKernel3-MiYume-6.12-${DEV}-"*.zip
+
+      - name: Upload Kernel Image & AnyKernel3 Zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: Kernel-6.12-${{ matrix.device }}-${{ github.run_number }}
+          path: |
+            out_${{ matrix.device }}/arch/arm64/boot/Image
+            out_${{ matrix.device }}/arch/arm64/boot/Image.gz
+            AnyKernel3-MiYume-6.12-${{ matrix.device }}-*.zip
+          retention-days: 30
