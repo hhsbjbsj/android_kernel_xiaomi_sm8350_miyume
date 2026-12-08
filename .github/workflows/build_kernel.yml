@@ -45,6 +45,12 @@ jobs:
       matrix:
         device: ${{ fromJson(needs.select-matrix.outputs.devices) }}
     steps:
+      - name: Free Disk Space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/share/swift
+          sudo apt-get clean
+          df -h
+
       - name: Checkout Kernel Source
         uses: actions/checkout@v4
         with:
@@ -73,8 +79,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/ccache
-          key: ccache-sm8350-612-nobtf-${{ matrix.device }}-${{ github.sha }}
+          key: ccache-sm8350-612-branch-${{ matrix.device }}-${{ github.sha }}
           restore-keys: |
+            ccache-sm8350-612-branch-${{ matrix.device }}-
             ccache-sm8350-612-nobtf-${{ matrix.device }}-
             ccache-sm8350-612-nobtf-venus-
             ccache-sm8350-612-nobtf-
@@ -99,21 +106,28 @@ jobs:
 
       - name: Build ${{ matrix.device }}_defconfig (Image.gz + modules)
         run: |
-          set -e
+          set -o pipefail
           DEV="${{ matrix.device }}"
           head -n 5 Makefile
-          make ARCH=arm64 LLVM=1 LLVM_IAS=1 O="out_${DEV}" "${DEV}_defconfig"
-          make -j"$(nproc)" ARCH=arm64 LLVM=1 LLVM_IAS=1 O="out_${DEV}" Image.gz modules
-          ls -lh "out_${DEV}/arch/arm64/boot/Image" "out_${DEV}/arch/arm64/boot/Image.gz"
+          ls -lh prebuilts/firmware/venus/
+          make ARCH=arm64 LLVM=1 LLVM_IAS=1 O="../out_${DEV}" "${DEV}_defconfig"
+          if ! make -j"$(nproc)" ARCH=arm64 LLVM=1 LLVM_IAS=1 O="../out_${DEV}" Image.gz modules 2>&1 | tee "../build_${DEV}.log"; then
+            echo "### Build Failed (${DEV}) - Last 80 lines" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            tail -n 80 "../build_${DEV}.log" >> "$GITHUB_STEP_SUMMARY"
+            echo '```' >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          fi
+          ls -lh "../out_${DEV}/arch/arm64/boot/Image" "../out_${DEV}/arch/arm64/boot/Image.gz"
           ccache -s
 
       - name: Package AnyKernel3 Flashable Zip
         run: |
           set -e
           DEV="${{ matrix.device }}"
-          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git AnyKernel3
-          rm -rf AnyKernel3/anykernel.sh AnyKernel3/README.md AnyKernel3/.git*
-          cat << EOF > AnyKernel3/anykernel.sh
+          git clone --depth=1 https://github.com/osm0sis/AnyKernel3.git ../AnyKernel3
+          rm -rf ../AnyKernel3/anykernel.sh ../AnyKernel3/README.md ../AnyKernel3/.git*
+          cat << EOF > ../AnyKernel3/anykernel.sh
           ### AnyKernel3 Ramdisk Mod Script
           properties() { '
           kernel.string=MiYume Clean 6.12 Kernel for Xiaomi SM8350 (${DEV})
@@ -139,16 +153,16 @@ jobs:
           split_boot;
           flash_boot;
           EOF
-          cp "out_${DEV}/arch/arm64/boot/Image.gz" AnyKernel3/Image.gz
-          (cd AnyKernel3 && zip -r9 "../AnyKernel3-MiYume-6.12-${DEV}-${{ github.run_number }}.zip" * -x .git README.md '*placeholder')
-          ls -lh "AnyKernel3-MiYume-6.12-${DEV}-"*.zip
+          cp "../out_${DEV}/arch/arm64/boot/Image.gz" ../AnyKernel3/Image.gz
+          (cd ../AnyKernel3 && zip -r9 "../AnyKernel3-MiYume-6.12-${DEV}-${{ github.run_number }}.zip" * -x .git README.md '*placeholder')
+          ls -lh "../AnyKernel3-MiYume-6.12-${DEV}-"*.zip
 
       - name: Upload Kernel Image & AnyKernel3 Zip
         uses: actions/upload-artifact@v4
         with:
           name: Kernel-6.12-${{ matrix.device }}-${{ github.run_number }}
           path: |
-            out_${{ matrix.device }}/arch/arm64/boot/Image
-            out_${{ matrix.device }}/arch/arm64/boot/Image.gz
-            AnyKernel3-MiYume-6.12-${{ matrix.device }}-*.zip
+            ../out_${{ matrix.device }}/arch/arm64/boot/Image
+            ../out_${{ matrix.device }}/arch/arm64/boot/Image.gz
+            ../AnyKernel3-MiYume-6.12-${{ matrix.device }}-*.zip
           retention-days: 30
