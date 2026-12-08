@@ -154,15 +154,14 @@ jobs:
           flash_boot;
           EOF
           cp "../out_${DEV}/arch/arm64/boot/Image.gz" ../AnyKernel3/Image.gz
-          (cd ../AnyKernel3 && zip -r9 "../AnyKernel3-MiYume-6.12-${DEV}-${{ github.run_number }}.zip" * -x .git README.md '*placeholder')
-          ls -lh "../AnyKernel3-MiYume-6.12-${DEV}-"*.zip
+          mkdir -p dist
+          cp "../out_${DEV}/arch/arm64/boot/Image" "../out_${DEV}/arch/arm64/boot/Image.gz" dist/
+          (cd ../AnyKernel3 && zip -r9 "$GITHUB_WORKSPACE/dist/AnyKernel3-MiYume-6.12-${DEV}-${{ github.run_number }}.zip" * -x .git README.md '*placeholder')
+          ls -lh dist/
 
       - name: Upload Kernel Image & AnyKernel3 Zip
         uses: actions/upload-artifact@v4
         with:
           name: Kernel-6.12-${{ matrix.device }}-${{ github.run_number }}
-          path: |
-            ../out_${{ matrix.device }}/arch/arm64/boot/Image
-            ../out_${{ matrix.device }}/arch/arm64/boot/Image.gz
-            ../AnyKernel3-MiYume-6.12-${{ matrix.device }}-*.zip
+          path: dist/
           retention-days: 30
